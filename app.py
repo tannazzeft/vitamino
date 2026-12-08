@@ -523,129 +523,84 @@ class DatabaseManager:
                 st.error(f"خطا در راه‌اندازی پایگاه داده: {str(e)}")
                 raise
 
-    def load_all_csv_data(self):
-        """🔧 اصلاح‌شده: همه فایل‌های CSV موجود رو می‌خونه"""
-        with get_db_connection(self.db_path) as conn:
-            # همه فایل‌های CSV توی پوشه data رو پیدا می‌کنه
-            csv_files = list(self.data_dir.glob("*.csv"))
+    
+def load_all_csv_data(self):
+    """Load CSV files safely into their canonical database tables."""
 
-            if not csv_files:
-                st.warning("⚠️ هیچ فایل CSV در پوشه data/ یافت نشد")
-                return
+    csv_to_table = {
+        "Sheet1.csv": "diseases_supplements",
+        "Sheet2.csv": "pregnancy_categories",
+        "Sheet3.csv": "supplement_drug_interactions",
+        "Sheet4.csv": "supplement_condition_interactions",
+    }
 
-            loaded_files = 0
-            for csv_file in csv_files:
-                csv_name = csv_file.name
-                table_name = csv_name.replace('.csv', '')
+    with get_db_connection(self.db_path) as conn:
+        for csv_name, target_table in csv_to_table.items():
+            csv_path = self.data_dir / csv_name
 
-                try:
-                    st.info(f"📂 در حال بارگذاری: {csv_name}")
-                    df = pd.read_csv(csv_file, encoding='utf-8-sig')
+            if not csv_path.exists():
+                st.warning(f"فایل {csv_name} پیدا نشد.")
+                continue
 
-                    if df.empty:
-                        st.warning(f"⚠️ {csv_name} خالی است")
-                        continue
+            try:
+                df = pd.read_csv(csv_path, encoding="utf-8-sig")
+                df.columns = df.columns.str.strip()
 
-                    # پاک کردن ردیف/ستون‌های خالی
-                    df = df.dropna(how='all', axis=1)
-                    df = df.dropna(how='all', axis=0)
-                    df.columns = df.columns.str.strip()
+                # Remove completely empty rows and columns
+                df = df.dropna(axis=0, how="all")
+                df = df.dropna(axis=1, how="all")
+                df = df.loc[
+                    :, ~df.columns.astype(str).str.startswith("Unnamed:")
+                ]
 
-                    # نام ستون‌ها رو استاندارد می‌کنه
-                    df = self._standardize_column_names(df, table_name)
+                df = self._standardize_column_names(df, target_table)
 
-                    # ذخیره توی دیتابیس
-                    df.to_sql(table_name, conn, if_exists='replace', index=False)
-                    loaded_files += 1
-                    st.success(f"✅ {csv_name} با موفقیت بارگذاری شد ({len(df)} ردیف)")
+                # Do not overwrite an existing populated table
+                cursor = conn.cursor()
+                cursor.execute(f"SELECT COUNT(*) FROM {target_table}")
+                existing_rows = cursor.fetchone()[0]
 
-                except Exception as e:
-                    st.error(f"❌ خطا در {csv_name}: {str(e)}")
+                if existing_rows > 0:
+                    st.info(
+                        f"{target_table}: داده موجود است؛ "
+                        "برای جلوگیری از جایگزینی، بارگذاری مجدد انجام نشد."
+                    )
+                    continue
 
-            st.success(f"🎉 {loaded_files} فایل CSV با موفقیت بارگذاری شد!")
-    def _standardize_column_names(self, df, table_name):
-        """🔧 همه ستون‌های فارسی رو به انگلیسی تبدیل می‌کنه"""
-        # دیکشنری کامل برای همه ستون‌های ممکن
-        all_mappings = {
-            # sheet1 - diseases_supplements
-            'بیماری': 'disease',
-            'گروه آسیب‌پذیر': 'vulnerable_group',
-            'آزمایش‌های پیشنهادی': 'recommended_tests',
-            'نکات بالینی': 'clinical_notes',
-            'تناوب پیشنهادی': 'monitoring_frequency',
-            'مکمل‌های پیشنهادی': 'recommended_supplements',
-            'رژیم غذایی حمایتی': 'supportive_diet',
-            'دوزینگ زنان': 'dosing_women',
-            'دوزینگ مردان': 'dosing_men',
-            'دوزینگ سالمندان': 'dosing_elderly',
-            'دوزینگ کودک (۰–۲ سال)': 'dosing_children_0_2',
-            'دوزینگ کودک (۲–۱۲ سال)': 'dosing_children_2_12',
-            'دوزینگ نوجوان (۱۲–۱۸ سال)': 'dosing_teens_12_18',
-            'دوزینگ افراد چاق': 'dosing_obese',
-            'دوزینگ زنان باردار و شیرده': 'dosing_pregnant_nursing',
+                if df.empty:
+                    st.warning(f"{csv_name} داده‌ای ندارد.")
+                    continue
 
-            # sheet2 - pregnancy_categories
-            'ماده فعال / Compound': 'compound',
-            'رده بارداری/شیردهی (A–X)': 'pregnancy_category',
-            'توصیه بالینی / Clinical Advice': 'clinical_advice',
-            'هشدار مصرف / Use Warning': 'use_warning',
-            'دوز خطرناک / Toxic Threshold': 'toxic_threshold',
-            'منابع / Sources': 'sources',
+                # Keep only columns that exist in the destination table
+                cursor.execute(f"PRAGMA table_info({target_table})")
+                valid_columns = {
+                    row[1] for row in cursor.fetchall()
+                }
 
-            # sheet3 - supplement_drug_interactions
-            'گروه مکمل / Supplement Group': 'supplement_group',
-            'ماده فعال / Compound': 'compound',
-            'داروی درگیر / Interacting Drug': 'interacting_drug',
-            'شدت / Severity (A–X)': 'severity',
-            'نوع تداخل / Type': 'interaction_type',
-            'هشدار بیماری / Condition Alert': 'condition_alert',
-            'گروه حساس / Risk Group': 'risk_group',
-            'دوز پیشنهادی / RDA': 'rda',
-            'تست / Test': 'test',
-            'رنج نرمال / Normal Range': 'normal_range',
-            'توصیه بالینی / Clinical Advice': 'clinical_advice',
+                df = df.loc[
+                    :, [col for col in df.columns if col in valid_columns]
+                ]
 
-            # sheet4 - supplement_condition_interactions
-            'ماده فعال / Compound': 'compound',
-            'بیماری / Condition': 'condition_disease',
-            'شدت تداخل (A–X) / Severity': 'severity',
-            'توصیه بالینی / Clinical Advice': 'clinical_advice',
-            'مکانیسم / Mechanism': 'mechanism',
+                if df.empty:
+                    st.error(f"ستون‌های {csv_name} با جدول مقصد تطبیق ندارند.")
+                    continue
 
-            # عمومی
-            'منبع': 'source',
-            'منابع': 'source'
-        }
+                df.to_sql(
+                    target_table,
+                    conn,
+                    if_exists="append",
+                    index=False
+                )
 
-        # همه ستون‌های فارسی رو تبدیل می‌کنه
-        df.columns = [all_mappings.get(col, col) for col in df.columns]
-        return df
-    def add_sample_products(self):
-        with get_db_connection(self.db_path) as conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='products'")
-            if not cursor.fetchone():
-                st.error("جدول products وجود ندارد!")
-                return
+                st.success(
+                    f"{csv_name}: تعداد {len(df)} ردیف وارد {target_table} شد."
+                )
 
-            sample_products = [
-                ("ویتامین D3 2000 واحد", "ویتامین‌ها", 250000, "مکمل ویتامین D3 با کیفیت بالا", "https://example.com/vitamin-d.jpg", 50),
-                ("امگا 3 فیش اویل", "اسیدهای چرب", 180000, "کپسول امگا 3 از روغن ماهی", "https://example.com/omega3.jpg", 30),
-                ("مولتی ویتامین کامل", "مولتی ویتامین", 320000, "مکمل جامع ویتامین‌ها و مواد معدنی", "https://example.com/multivitamin.jpg", 25),
-                ("منیزیم 400 میلی‌گرم", "مواد معدنی", 150000, "مکمل منیزیم برای سلامت عضلات", "https://example.com/magnesium.jpg", 40),
-                ("زینک 30 میلی‌گرم", "مواد معدنی", 120000, "مکمل زینک تقویت‌کننده سیستم ایمنی", "https://example.com/zinc.jpg", 35),
-                ("ویتامین B12 1000 میکروگرم", "ویتامین‌ها", 200000, "مکمل ویتامین B12 برای انرژی", "https://example.com/b12.jpg", 45),
-                ("آهن بیس‌گلایسینات", "مواد معدنی", 180000, "مکمل آهن با جذب بهینه", "https://example.com/iron.jpg", 20),
-                ("کلسیم + ویتامین K2", "مواد معدنی", 220000, "ترکیب کلسیم و ویتامین K2", "https://example.com/calcium.jpg", 30),
-                ("کوآنزیم Q10", "آنتی‌اکسیدان", 380000, "مکمل کوآنزیم Q10 برای انرژی سلولی", "https://example.com/coq10.jpg", 15),
-                ("پروبیوتیک 50 میلیارد", "پروبیوتیک", 290000, "کپسول پروبیوتیک با 10 گونه باکتری", "https://example.com/probiotic.jpg", 22)
-            ]
+            except Exception as e:
+                st.error(f"خطا در بارگذاری {csv_name}: {str(e)}")
 
-            cursor.executemany("""
-            INSERT OR IGNORE INTO products (name, category, price, description, image_url, stock)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """, sample_products)
-            conn.commit()
+        conn.commit()
+
             st.success("✅ محصولات نمونه با موفقیت اضافه شدند!")
 
 class InteractionAnalyzer:
