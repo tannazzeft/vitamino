@@ -366,8 +366,8 @@ class AdminManager:
 class DatabaseManager:
     def __init__(self, db_path: str = "/tmp/vitamino.sqlite") -> None:
         project_dir = Path(__file__).resolve().parent
-self.db_path = str(project_dir / "data" / "output(2)(1).sqlite")
-self.data_dir: Path = project_dir / "data"
+        self.db_path = str(project_dir / "data" / "output(2)(1).sqlite")
+        self.data_dir: Path = project_dir / "data"
         self._ensure_data_dir()
         try:
             self.init_database()
